@@ -13,6 +13,8 @@ using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Session;
+using MediaBrowser.Model.Configuration;
+using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,6 +25,65 @@ namespace Jellyfin.Server.Implementations.Tests.SessionManager;
 
 public class SessionManagerTests
 {
+    [Theory]
+    [InlineData(false, "second")]
+    [InlineData(true, "second")]
+    [InlineData(true, null)]
+    public async Task OnPlaybackStopped_LateStopPreservesNewPlayback(bool sameRecording, string? finalStopId)
+    {
+        var user = new User("viewer", "default", "default");
+        await using var manager = CreateSessionManager(user);
+        var session = await LogSessionActivity(manager, user);
+        var firstId = Guid.NewGuid();
+        var secondId = sameRecording ? firstId : Guid.NewGuid();
+
+        await manager.OnPlaybackStart(new PlaybackStartInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = "first",
+            PlaylistItemId = "1",
+            ItemId = firstId,
+            Item = new BaseItemDto { Id = firstId }
+        });
+        await manager.OnPlaybackStart(new PlaybackStartInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = "second",
+            PlaylistItemId = "2",
+            ItemId = secondId,
+            Item = new BaseItemDto { Id = secondId },
+            IsPaused = true,
+            PositionTicks = TimeSpan.FromSeconds(15).Ticks
+        });
+        Assert.Equal(secondId, session.NowPlayingItem.Id);
+        Assert.Equal("2", session.PlaylistItemId);
+        session.NowPlayingQueue = [new QueueItem { Id = secondId, PlaylistItemId = "2" }];
+
+        await manager.OnPlaybackStopped(new PlaybackStopInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = "first",
+            PlaylistItemId = "1",
+            ItemId = firstId,
+            NowPlayingQueue = [new QueueItem { Id = firstId, PlaylistItemId = "1" }]
+        });
+
+        Assert.Equal(secondId, session.NowPlayingItem?.Id);
+        Assert.Equal("2", Assert.Single(session.NowPlayingQueue).PlaylistItemId);
+        Assert.Equal("2", session.PlaylistItemId);
+        Assert.True(session.PlayState.IsPaused);
+        Assert.Equal(TimeSpan.FromSeconds(15).Ticks, session.PlayState.PositionTicks);
+
+        await manager.OnPlaybackStopped(new PlaybackStopInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = finalStopId,
+            PlaylistItemId = "2",
+            ItemId = secondId
+        });
+        Assert.Null(session.NowPlayingItem);
+    }
+
     [Theory]
     [InlineData("", typeof(ArgumentException))]
     [InlineData(null, typeof(ArgumentNullException))]
@@ -225,11 +286,13 @@ public class SessionManagerTests
             userManager.Setup(i => i.GetUserById(user.Id)).Returns(user);
         }
 
+        var configuration = new Mock<IServerConfigurationManager>();
+        configuration.Setup(c => c.Configuration).Returns(new ServerConfiguration());
         return new Emby.Server.Implementations.Session.SessionManager(
             NullLogger<Emby.Server.Implementations.Session.SessionManager>.Instance,
             Mock.Of<IEventManager>(),
             Mock.Of<IUserDataManager>(),
-            Mock.Of<IServerConfigurationManager>(),
+            configuration.Object,
             Mock.Of<ILibraryManager>(),
             userManager.Object,
             Mock.Of<IMusicManager>(),
