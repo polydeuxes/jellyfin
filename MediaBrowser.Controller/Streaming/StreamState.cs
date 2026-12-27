@@ -139,6 +139,11 @@ public class StreamState : EncodingJobInfo, IDisposable
     public TranscodeSeekInfo TranscodeSeekInfo { get; set; }
 
     /// <summary>
+    /// Gets or sets the client name from the authenticated request.
+    /// </summary>
+    public string? ClientName { get; set; }
+
+    /// <summary>
     /// Gets or sets the transcoding job.
     /// </summary>
     public TranscodingJob? TranscodingJob { get; set; }

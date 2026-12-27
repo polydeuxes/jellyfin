@@ -78,6 +78,7 @@ public static class StreamingHelpers
         {
             Request = streamingRequest,
             RequestedUrl = url,
+            ClientName = httpContext.User.GetClient(),
             UserAgent = httpRequest.Headers[HeaderNames.UserAgent]
         };
 

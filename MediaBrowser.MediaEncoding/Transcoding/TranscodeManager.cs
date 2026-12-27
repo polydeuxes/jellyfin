@@ -339,15 +339,13 @@ public sealed class TranscodeManager : ITranscodeManager, IDisposable
             job.BitRate = bitRate;
         }
 
-        var deviceId = state.Request.DeviceId;
-
-        if (!string.IsNullOrWhiteSpace(deviceId))
+        if (job is not null && !string.IsNullOrWhiteSpace(job.DeviceId))
         {
             var audioCodec = state.ActualOutputAudioCodec;
             var videoCodec = state.ActualOutputVideoCodec;
             var hardwareAccelerationType = _serverConfigurationManager.GetEncodingOptions().HardwareAccelerationType;
 
-            _sessionManager.ReportTranscodingInfo(deviceId, new TranscodingInfo
+            job.ReportTranscodingInfo(new TranscodingInfo
             {
                 Bitrate = bitRate ?? state.TotalOutputBitrate,
                 AudioCodec = audioCodec,
@@ -386,8 +384,6 @@ public sealed class TranscodeManager : ITranscodeManager, IDisposable
             var user = userId.IsEmpty() ? null : _userManager.GetUserById(userId);
             if (user is not null && !user.HasPermission(PermissionKind.EnableVideoPlaybackTranscoding))
             {
-                OnTranscodeFailedToStart(outputPath, transcodingJobType, state);
-
                 throw new ArgumentException("User does not have access to video transcoding.");
             }
         }
@@ -493,7 +489,7 @@ public sealed class TranscodeManager : ITranscodeManager, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error starting FFmpeg");
-            OnTranscodeFailedToStart(outputPath, transcodingJobType, state);
+            OnTranscodeFailedToStart(transcodingJob);
 
             throw;
         }
@@ -602,6 +598,22 @@ public sealed class TranscodeManager : ITranscodeManager, IDisposable
 
             _activeTranscodingJobs.Add(job);
 
+            if (!string.IsNullOrWhiteSpace(deviceId))
+            {
+                // Bind once. A late callback must never look up a replacement session by device.
+                var userId = state.User?.Id ?? Guid.Empty;
+                var matches = _sessionManager.Sessions.Where(session =>
+                    session.UserId == userId
+                    && string.Equals(session.DeviceId, deviceId, StringComparison.Ordinal)
+                    && (string.IsNullOrEmpty(state.ClientName) || string.Equals(session.Client, state.ClientName, StringComparison.Ordinal)))
+                    .Take(2)
+                    .ToArray();
+                if (matches.Length == 1)
+                {
+                    job.BindStatusSession(matches[0]);
+                }
+            }
+
             ReportTranscodingProgress(job, state, null, null, null, null, null);
 
             return job;
@@ -619,22 +631,14 @@ public sealed class TranscodeManager : ITranscodeManager, IDisposable
         }
     }
 
-    private void OnTranscodeFailedToStart(string path, TranscodingJobType type, StreamState state)
+    private void OnTranscodeFailedToStart(TranscodingJob job)
     {
         lock (_activeTranscodingJobs)
         {
-            var job = _activeTranscodingJobs.FirstOrDefault(j => j.Type == type && string.Equals(j.Path, path, StringComparison.OrdinalIgnoreCase));
-
-            if (job is not null)
-            {
-                _activeTranscodingJobs.Remove(job);
-            }
+            _activeTranscodingJobs.Remove(job);
         }
 
-        if (!string.IsNullOrWhiteSpace(state.Request.DeviceId))
-        {
-            _sessionManager.ClearTranscodingInfo(state.Request.DeviceId);
-        }
+        job.ReportTranscodingInfo(null);
     }
 
     private void OnFfMpegProcessExited(Process process, TranscodingJob job, StreamState state)

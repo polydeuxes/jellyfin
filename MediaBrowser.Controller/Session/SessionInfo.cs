@@ -25,6 +25,9 @@ namespace MediaBrowser.Controller.Session
         private readonly ISessionManager _sessionManager;
         private readonly ILogger _logger;
 
+        private readonly Lock _transcodingLock = new();
+        private string _transcodingJobId;
+        private TranscodingInfo _transcodingInfo;
         private readonly Lock _progressLock = new();
         private Timer _progressTimer;
         private PlaybackProgressInfo _lastProgressInfo;
@@ -201,7 +204,26 @@ namespace MediaBrowser.Controller.Session
         /// Gets or sets the transcoding info.
         /// </summary>
         /// <value>The transcoding info.</value>
-        public TranscodingInfo TranscodingInfo { get; set; }
+        public TranscodingInfo TranscodingInfo
+        {
+            get
+            {
+                lock (_transcodingLock)
+                {
+                    return _transcodingInfo;
+                }
+            }
+
+            set
+            {
+                lock (_transcodingLock)
+                {
+                    // Direct playback, stop and legacy assignments revoke the previous worker.
+                    _transcodingJobId = null;
+                    _transcodingInfo = value;
+                }
+            }
+        }
 
         /// <summary>
         /// Gets a value indicating whether this instance is active.
@@ -490,6 +512,32 @@ namespace MediaBrowser.Controller.Session
                 {
                     _logger.LogDebug("Disposing session controller synchronously {TypeName}", disposable.GetType().Name);
                     disposable.Dispose();
+                }
+            }
+        }
+
+        internal void BeginTranscoding(string jobId)
+        {
+            lock (_transcodingLock)
+            {
+                _transcodingJobId = jobId;
+                _transcodingInfo = null;
+            }
+        }
+
+        internal void ReportTranscodingInfo(string jobId, TranscodingInfo info)
+        {
+            lock (_transcodingLock)
+            {
+                if (_transcodingJobId is null || !string.Equals(_transcodingJobId, jobId, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                _transcodingInfo = info;
+                if (info is null)
+                {
+                    _transcodingJobId = null;
                 }
             }
         }

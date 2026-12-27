@@ -473,7 +473,7 @@ namespace Emby.Server.Implementations.Session
 
             if (!string.IsNullOrEmpty(session.DeviceId))
             {
-                ClearTranscodingInfo(session.DeviceId);
+                session.TranscodingInfo = null;
             }
         }
 
@@ -780,7 +780,7 @@ namespace Emby.Server.Implementations.Session
 
             if (!string.IsNullOrEmpty(session.DeviceId) && info.PlayMethod != PlayMethod.Transcode)
             {
-                ClearTranscodingInfo(session.DeviceId);
+                session.TranscodingInfo = null;
             }
 
             session.StartAutomaticProgress(info);
@@ -927,7 +927,7 @@ namespace Emby.Server.Implementations.Session
 
             if (!string.IsNullOrEmpty(session.DeviceId) && info.PlayMethod != PlayMethod.Transcode)
             {
-                ClearTranscodingInfo(session.DeviceId);
+                session.TranscodingInfo = null;
             }
 
             var users = GetUsers(session);

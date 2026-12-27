@@ -2,7 +2,9 @@ using System;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Threading;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Session;
 using Microsoft.Extensions.Logging;
 
 namespace MediaBrowser.Controller.MediaEncoding;
@@ -17,6 +19,7 @@ public sealed class TranscodingJob : IDisposable
     private readonly Lock _timerLock = new();
     private readonly ConcurrentDictionary<int, long> _segmentEndPositionTicks = new();
 
+    private SessionInfo? _statusSession;
     private int _activeRequestCount;
     private Timer? _killTimer;
 
@@ -191,6 +194,24 @@ public sealed class TranscodingJob : IDisposable
 
         return result;
     }
+
+    /// <summary>
+    /// Assigns this worker to the session displaying its status.
+    /// </summary>
+    /// <param name="session">The session that started this worker.</param>
+    public void BindStatusSession(SessionInfo session)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(Id);
+        _statusSession = session;
+        session.BeginTranscoding(Id);
+    }
+
+    /// <summary>
+    /// Updates status only while this worker still owns it.
+    /// </summary>
+    /// <param name="info">The latest status, or null to release it.</param>
+    public void ReportTranscodingInfo(TranscodingInfo? info)
+        => _statusSession?.ReportTranscodingInfo(Id, info);
 
     /// <summary>
     /// Increments the active request count.
