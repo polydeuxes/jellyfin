@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using MediaBrowser.Model.Session;
 
 namespace Emby.Server.Implementations.Session;
@@ -9,6 +10,9 @@ namespace Emby.Server.Implementations.Session;
 /// </summary>
 internal sealed class PlaybackOwner
 {
+    // Bound the history for clients that switch streams repeatedly without stopping.
+    private const int MaxRetiredDeliveries = 8;
+    private readonly List<string> _retired = [];
     private PlaybackProgressInfo? _current;
     private PlaybackProgressInfo? _pendingStart;
     private Decision _startDecision;
@@ -65,8 +69,7 @@ internal sealed class PlaybackOwner
                 ObserveProgressDuringStart(_pendingStart, report.Info);
             }
 
-            _current = report.Info;
-            _revision++;
+            Accept(report.Info);
         }
 
         return Decision.Apply;
@@ -85,6 +88,7 @@ internal sealed class PlaybackOwner
         }
 
         _current = null;
+        _retired.Clear();
         _revision++;
         return true;
     }
@@ -99,8 +103,7 @@ internal sealed class PlaybackOwner
         _pendingStart = null;
         if (_startDecision == Decision.Apply)
         {
-            _current = start;
-            _revision++;
+            Accept(start);
         }
 
         return _startDecision;
@@ -129,9 +132,42 @@ internal sealed class PlaybackOwner
     }
 
     private bool IsOlderPlayback(PlaybackProgressInfo info)
-        => info.PlaybackStartTimeTicks > 0
-            && info.PlaybackStartTimeTicks < _current?.PlaybackStartTimeTicks
-            && !Matches(_current, info.PlaySessionId);
+    {
+        if (_current is null || Matches(_current, info.PlaySessionId))
+        {
+            return false;
+        }
+
+        // A stream switch can introduce a new ID through progress alone.
+        if (info.PlaybackStartTimeTicks > 0 && _current.PlaybackStartTimeTicks > 0
+            && info.PlaybackStartTimeTicks != _current.PlaybackStartTimeTicks)
+        {
+            return info.PlaybackStartTimeTicks < _current.PlaybackStartTimeTicks;
+        }
+
+        return _retired.Contains(info.PlaySessionId);
+    }
+
+    private void Accept(PlaybackProgressInfo info)
+    {
+        if (_current?.PlaySessionId != info.PlaySessionId)
+        {
+            _retired.Remove(info.PlaySessionId);
+        }
+
+        if (_current is not null && !Matches(_current, info.PlaySessionId))
+        {
+            if (_retired.Count == MaxRetiredDeliveries)
+            {
+                _retired.RemoveAt(0);
+            }
+
+            _retired.Add(_current.PlaySessionId);
+        }
+
+        _current = info;
+        _revision++;
+    }
 
     // Clients that omit a playback ID retain the existing session-wide behavior.
     private static bool Matches(PlaybackProgressInfo? report, string? playSessionId)

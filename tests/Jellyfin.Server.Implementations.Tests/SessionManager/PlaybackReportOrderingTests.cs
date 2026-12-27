@@ -284,6 +284,49 @@ public class PlaybackReportOrderingTests
         Assert.Null(session.NowPlayingItem);
     }
 
+    [Theory]
+    [InlineData(0L)]
+    [InlineData(100L)]
+    public async Task RetiredProgressCannotTakeBackPlaybackWithoutANewStart(long clock)
+    {
+        await using var manager = CreateSessionManager();
+        var session = await CreateSession(manager);
+
+        Task Start(string id) => manager.OnPlaybackStart(new PlaybackStartInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = id,
+            PlaybackStartTimeTicks = clock,
+            IsPaused = true
+        });
+
+        Task Progress(string id, long ticks) => manager.OnPlaybackProgress(new PlaybackProgressInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = id,
+            PlaybackStartTimeTicks = clock,
+            PositionTicks = ticks,
+            IsPaused = true
+        });
+
+        await Start("A");
+        await Progress("B", 500);
+        Assert.Equal(500L, session.PlayState.PositionTicks);
+        await Start("C");
+        await Progress("C", 600);
+        await Progress("B", 300);
+        await Progress("A", 700);
+        Assert.Equal(600L, session.PlayState.PositionTicks);
+
+        await Progress("C", 200);
+        Assert.Equal(200L, session.PlayState.PositionTicks);
+        await Start("B");
+        await Progress("B", 100);
+        Assert.Equal(100L, session.PlayState.PositionTicks);
+        await Progress("C", 800);
+        Assert.Equal(100L, session.PlayState.PositionTicks);
+    }
+
     [Fact]
     public async Task StoppingAutomaticProgressDoesNotReleasePlaybackOwnership()
     {
