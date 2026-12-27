@@ -11,8 +11,9 @@ namespace Emby.Server.Implementations.Session;
 internal sealed class PlaybackOwner
 {
     // Bound the history for clients that switch streams repeatedly without stopping.
-    private const int MaxRetiredDeliveries = 8;
-    private readonly List<string> _retired = [];
+    private const int MaxPreviousDeliveries = 8;
+    private readonly List<PreviousDelivery> _previous = [];
+    private bool _started;
     private PlaybackProgressInfo? _current;
     private PlaybackProgressInfo? _pendingStart;
     private Decision _startDecision;
@@ -29,7 +30,7 @@ internal sealed class PlaybackOwner
     {
         Ignore,
         Apply,
-        NotifyStartOnly
+        ReportOnly
     }
 
     internal PendingReport? Begin(PlaybackProgressInfo info, ReportKind kind)
@@ -41,8 +42,22 @@ internal sealed class PlaybackOwner
                 _startDecision = Decision.Apply;
                 break;
             case ReportKind.Timer when !ReferenceEquals(info, _current):
-            case ReportKind.Progress when IsOlderPlayback(info):
                 return null;
+            case ReportKind.Progress:
+                var previous = _previous.Find(p => p.Id == info.PlaySessionId);
+                if (previous is not null)
+                {
+                    return previous.ItemId == info.ItemId
+                        ? new PendingReport(info, kind, _revision, _pendingStart, previous)
+                        : null;
+                }
+
+                if (IsOlderPlayback(info))
+                {
+                    return null;
+                }
+
+                break;
         }
 
         return new PendingReport(info, kind, _revision, _pendingStart);
@@ -53,6 +68,25 @@ internal sealed class PlaybackOwner
         if (report.Kind == ReportKind.Start)
         {
             return CompleteStart(report.Info);
+        }
+
+        if (report.Previous is { } previous)
+        {
+            // Recheck this playback after lookup, independently of display updates.
+            if (!_previous.Contains(previous))
+            {
+                return Decision.Ignore;
+            }
+
+            if (_current is not null)
+            {
+                Remember(previous.Id, previous.ItemId);
+                return Decision.ReportOnly;
+            }
+
+            // The selected playback stopped. Promote a survivor on its next report.
+            Accept(report.Info, true);
+            return Decision.Apply;
         }
 
         // A stop can invalidate the first progress lookup even when there
@@ -69,26 +103,38 @@ internal sealed class PlaybackOwner
                 ObserveProgressDuringStart(_pendingStart, report.Info);
             }
 
-            Accept(report.Info);
+            Accept(report.Info, false);
         }
 
         return Decision.Apply;
     }
 
-    internal bool TryStop(string? playSessionId)
+    internal bool TryStop(string? playSessionId, bool invalidPosition)
     {
         if (Matches(_pendingStart, playSessionId))
         {
             _pendingStart = null;
         }
 
-        if (!Matches(_current, playSessionId))
+        if (!string.IsNullOrWhiteSpace(playSessionId))
         {
-            return false;
+            if (!invalidPosition)
+            {
+                Remember(playSessionId, null);
+            }
+
+            if (!Matches(_current, playSessionId))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            _previous.Clear();
         }
 
         _current = null;
-        _retired.Clear();
+        _started = false;
         _revision++;
         return true;
     }
@@ -103,7 +149,7 @@ internal sealed class PlaybackOwner
         _pendingStart = null;
         if (_startDecision == Decision.Apply)
         {
-            Accept(start);
+            Accept(start, true);
         }
 
         return _startDecision;
@@ -114,7 +160,7 @@ internal sealed class PlaybackOwner
         if (progress.ItemId == start.ItemId && Matches(start, progress.PlaySessionId))
         {
             // Publish the start once without rewinding the position.
-            _startDecision = Decision.NotifyStartOnly;
+            _startDecision = Decision.ReportOnly;
             return;
         }
 
@@ -139,34 +185,48 @@ internal sealed class PlaybackOwner
         }
 
         // A stream switch can introduce a new ID through progress alone.
-        if (info.PlaybackStartTimeTicks > 0 && _current.PlaybackStartTimeTicks > 0
-            && info.PlaybackStartTimeTicks != _current.PlaybackStartTimeTicks)
-        {
-            return info.PlaybackStartTimeTicks < _current.PlaybackStartTimeTicks;
-        }
-
-        return _retired.Contains(info.PlaySessionId);
+        return info.PlaybackStartTimeTicks > 0 && _current.PlaybackStartTimeTicks > 0
+            && info.PlaybackStartTimeTicks < _current.PlaybackStartTimeTicks;
     }
 
-    private void Accept(PlaybackProgressInfo info)
+    private void Accept(PlaybackProgressInfo info, bool start)
     {
-        if (_current?.PlaySessionId != info.PlaySessionId)
+        var changed = _current is null || !Matches(_current, info.PlaySessionId);
+        if (changed && _current is not null)
         {
-            _retired.Remove(info.PlaySessionId);
+            // Separate starts can coexist. A new ID on progress alone is a
+            // delivery replacement, so its predecessor cannot report again.
+            Remember(_current.PlaySessionId, start && _started ? _current.ItemId : null);
         }
 
-        if (_current is not null && !Matches(_current, info.PlaySessionId))
+        if (start)
         {
-            if (_retired.Count == MaxRetiredDeliveries)
-            {
-                _retired.RemoveAt(0);
-            }
-
-            _retired.Add(_current.PlaySessionId);
+            _previous.RemoveAll(p => p.Id == info.PlaySessionId);
         }
 
+        _started = start || (!changed && _started);
         _current = info;
         _revision++;
+    }
+
+    private void Remember(string id, Guid? itemId)
+    {
+        _previous.RemoveAll(p => p.Id == id);
+        if (_previous.Count == MaxPreviousDeliveries)
+        {
+            _previous.RemoveAt(0);
+        }
+
+        _previous.Add(new PreviousDelivery(id, itemId));
+    }
+
+    // A null item marks a stopped or superseded delivery. Object identity
+    // distinguishes a new start that reuses an old ID during a media lookup.
+    internal sealed class PreviousDelivery(string id, Guid? itemId)
+    {
+        internal string Id { get; } = id;
+
+        internal Guid? ItemId { get; } = itemId;
     }
 
     // Clients that omit a playback ID retain the existing session-wide behavior.
@@ -179,5 +239,6 @@ internal sealed class PlaybackOwner
         PlaybackProgressInfo Info,
         ReportKind Kind,
         long Revision,
-        PlaybackProgressInfo? PendingStart);
+        PlaybackProgressInfo? PendingStart,
+        PreviousDelivery? Previous = null);
 }

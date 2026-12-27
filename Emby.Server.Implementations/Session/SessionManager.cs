@@ -423,7 +423,7 @@ namespace Emby.Server.Implementations.Session
                 {
                     case PlaybackOwner.Decision.Ignore:
                         return false;
-                    case PlaybackOwner.Decision.NotifyStartOnly:
+                    case PlaybackOwner.Decision.ReportOnly:
                         return true;
                 }
 
@@ -991,8 +991,8 @@ namespace Emby.Server.Implementations.Session
             {
                 Item = libraryItem,
                 Users = users,
-                PlaybackPositionTicks = session.PlayState.PositionTicks,
-                MediaSourceId = session.PlayState.MediaSourceId,
+                PlaybackPositionTicks = info.PositionTicks,
+                MediaSourceId = info.MediaSourceId,
                 MediaInfo = info.Item,
                 DeviceName = session.DeviceName,
                 ClientName = session.Client,
@@ -1123,7 +1123,7 @@ namespace Emby.Server.Implementations.Session
                 liveStreamConsumer = GetLiveStreamConsumer(session, info);
 
                 // A late stop still processes its bookmark and event below.
-                if (owner.TryStop(info.PlaySessionId))
+                if (owner.TryStop(info.PlaySessionId, invalidPosition))
                 {
                     session.StopAutomaticProgress();
                     if (!invalidPosition)

@@ -25,6 +25,135 @@ namespace Jellyfin.Server.Implementations.Tests.SessionManager;
 public class PlaybackReportOrderingTests
 {
     [Theory]
+    [InlineData("A")]
+    [InlineData("B")]
+    [InlineData("stop")]
+    public async Task BackgroundLookupIsOrderedWithinItsOwnPlayback(string action)
+    {
+        var item = new Video { Id = Guid.NewGuid() };
+        var library = new Mock<ILibraryManager>();
+        library.Setup(x => x.GetItemById(item.Id)).Returns(item);
+        var dto = new Mock<IDtoService>();
+        dto.Setup(x => x.GetBaseItemDto(item, It.IsAny<DtoOptions>(), It.IsAny<User?>(), It.IsAny<BaseItem?>()))
+            .Returns(new BaseItemDto { Id = item.Id });
+        var pending = new TaskCompletionSource<MediaSourceInfo>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sources = new Mock<IMediaSourceManager>();
+        sources.Setup(x => x.GetMediaSource(item, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(pending.Task);
+        await using var manager = CreateSessionManager(library.Object, dto.Object, sources.Object);
+        var session = await CreateSession(manager);
+        var first = new BaseItemDto { Id = item.Id };
+        var second = new BaseItemDto { Id = Guid.NewGuid() };
+        await manager.OnPlaybackStart(new PlaybackStartInfo { SessionId = session.Id, PlaySessionId = "A", ItemId = first.Id, Item = first, IsPaused = true });
+        await manager.OnPlaybackStart(new PlaybackStartInfo { SessionId = session.Id, PlaySessionId = "B", ItemId = second.Id, Item = second, IsPaused = true });
+        long? position = null;
+        manager.PlaybackProgress += (_, e) =>
+        {
+            if (e.PlaySessionId == "A" && !e.IsAutomated)
+            {
+                position = e.PlaybackPositionTicks;
+            }
+        };
+
+        var lookup = manager.OnPlaybackProgress(new PlaybackProgressInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = "A",
+            ItemId = first.Id,
+            PositionTicks = 10,
+            IsPaused = true
+        });
+        Assert.False(lookup.IsCompleted);
+        if (action == "stop")
+        {
+            await manager.OnPlaybackStopped(new PlaybackStopInfo { SessionId = session.Id, PlaySessionId = "A" });
+        }
+        else
+        {
+            var target = action == "A" ? first : second;
+            await manager.OnPlaybackProgress(new PlaybackProgressInfo
+            {
+                SessionId = session.Id,
+                PlaySessionId = action,
+                ItemId = target.Id,
+                Item = target,
+                PositionTicks = 20,
+                IsPaused = true
+            });
+        }
+
+        pending.SetResult(new MediaSourceInfo { MediaStreams = [] });
+        await lookup;
+        Assert.Equal(action == "stop" ? (long?)null : action == "A" ? 20L : 10L, position);
+        Assert.Same(second, session.NowPlayingItem);
+    }
+
+    [Theory]
+    [InlineData(false, false, 0L)]
+    [InlineData(false, true, 100L)]
+    [InlineData(true, false, 100L)]
+    [InlineData(true, true, 0L)]
+    public async Task IndependentPlaybackReportsKeepTheirOwnProgress(bool sameRecording, bool stopSelected, long clock)
+    {
+        await using var manager = CreateSessionManager();
+        var session = await CreateSession(manager);
+        var first = Guid.NewGuid();
+        var second = sameRecording ? first : Guid.NewGuid();
+
+        Task Start(string id, Guid item, long ticks) => manager.OnPlaybackStart(new PlaybackStartInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = id,
+            PlaybackStartTimeTicks = ticks,
+            ItemId = item,
+            Item = new BaseItemDto { Id = item },
+            IsPaused = true
+        });
+
+        Task Progress(string id, Guid item, long position) => manager.OnPlaybackProgress(new PlaybackProgressInfo
+        {
+            SessionId = session.Id,
+            PlaySessionId = id,
+            PlaybackStartTimeTicks = id == "A" ? clock : clock * 2,
+            ItemId = item,
+            Item = new BaseItemDto { Id = item },
+            MediaSourceId = "source-" + id,
+            PositionTicks = position,
+            IsPaused = true
+        });
+
+        await Start("A", first, clock);
+        await Start("B", second, clock * 2);
+        var firstCount = 0;
+        var secondCount = 0;
+        manager.PlaybackProgress += (_, e) =>
+        {
+            if (!e.IsAutomated)
+            {
+                Assert.Equal("source-" + e.PlaySessionId, e.MediaSourceId);
+                Assert.Equal(e.PlaySessionId == "A" ? ++firstCount * 10L : ++secondCount * 100L, e.PlaybackPositionTicks);
+            }
+        };
+
+        for (var i = 1; i <= 10; i++)
+        {
+            await Progress("B", second, i * 100L);
+            await Progress("A", first, i * 10L);
+            var display = manager.ToSessionInfoDto(session);
+            Assert.Equal(second, display.NowPlayingItem?.Id);
+            Assert.Equal(i * 100L, display.PlayState?.PositionTicks);
+        }
+
+        Assert.Equal((10, 10), (firstCount, secondCount));
+        var stopped = stopSelected ? "B" : "A";
+        await manager.OnPlaybackStopped(new PlaybackStopInfo { SessionId = session.Id, PlaySessionId = stopped });
+        await Progress(stopped, stopSelected ? second : first, 9999);
+        await Progress(stopSelected ? "A" : "B", stopSelected ? first : second, stopSelected ? 110 : 1100);
+        Assert.Equal(stopSelected ? (11, 10) : (10, 11), (firstCount, secondCount));
+        Assert.Equal(stopSelected ? 110L : 1100L, session.PlayState.PositionTicks);
+    }
+
+    [Theory]
     [InlineData("shared")]
     [InlineData("other")]
     public async Task LateStopOnlyReleasesTheOriginalLiveStream(string replacementStream)
