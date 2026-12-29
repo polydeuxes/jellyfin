@@ -13,6 +13,8 @@ namespace Emby.Server.Implementations.AppBase
     /// </summary>
     public abstract class BaseApplicationPaths : IApplicationPaths
     {
+        private static readonly System.Threading.Lock MarkerCreationLock = new();
+
         /// <summary>
         /// Initializes a new instance of the <see cref="BaseApplicationPaths"/> class.
         /// </summary>
@@ -147,7 +149,13 @@ namespace Emby.Server.Implementations.AppBase
             var markerPath = Path.Combine(path, markerName);
             if (!File.Exists(markerPath))
             {
-                FileHelper.CreateEmpty(markerPath);
+                lock (MarkerCreationLock)
+                {
+                    if (!File.Exists(markerPath))
+                    {
+                        FileHelper.CreateEmpty(markerPath);
+                    }
+                }
             }
         }
     }
