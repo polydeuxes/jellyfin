@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using Jellyfin.Extensions;
 using MediaBrowser.Common.Configuration;
 
 namespace Emby.Server.Implementations.AppBase
@@ -147,7 +146,8 @@ namespace Emby.Server.Implementations.AppBase
             var markerPath = Path.Combine(path, markerName);
             if (!File.Exists(markerPath))
             {
-                FileHelper.CreateEmpty(markerPath);
+                // Concurrent callers can both observe a missing marker. Neither needs exclusive access or truncation.
+                using var marker = File.OpenHandle(markerPath, FileMode.OpenOrCreate, FileAccess.Write, FileShare.ReadWrite);
             }
         }
     }
